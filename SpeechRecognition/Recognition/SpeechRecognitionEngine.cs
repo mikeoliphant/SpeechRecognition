@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Speech.AudioFormat;
 using System.Speech.Internal;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using Vosk;
 
@@ -9,9 +10,12 @@ namespace System.Speech.Recognition;
 
 public class SpeechRecognitionEngine : IDisposable
 {
-    private const int MaxExpandedPhrases = 5000;
+    private const int MaxExpandedPhrases = 20000;
     private const CompareOptions DefaultEmulateOptions =
         CompareOptions.IgnoreCase | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth;
+
+    // Vosk's JSON parser doesn't decode \u escapes, which the default encoder uses for apostrophes, among others.
+    private static readonly JsonSerializerOptions VoskJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private readonly object syncRoot = new();
     private readonly List<Grammar> grammars = new();
@@ -188,6 +192,12 @@ public class SpeechRecognitionEngine : IDisposable
         }
     }
 
+    /// <summary>
+    /// Opens the device for SetInputToDefaultAudioDevice (and SpeechRecognizer). Not set by default: the
+    /// SpeechRecognition.NAudio project's NAudioMicrophone.UseAsDefaultAudioDevice() sets it. Not part of System.Speech.
+    /// </summary>
+    public static Func<SpeechAudioSource>? DefaultAudioDeviceFactory { get; set; }
+
     internal bool IsRunning => Volatile.Read(ref isRunning) != 0;
 
     public static ReadOnlyCollection<RecognizerInfo> InstalledRecognizers()
@@ -236,7 +246,21 @@ public class SpeechRecognitionEngine : IDisposable
     public void SetInputToDefaultAudioDevice()
     {
         ThrowIfBusy();
-        ReplaceInput(new MicrophoneAudioInput());
+
+        Func<SpeechAudioSource> factory = DefaultAudioDeviceFactory
+            ?? throw new PlatformNotSupportedException(
+                $"No default audio device is set up. Set {nameof(DefaultAudioDeviceFactory)}, or call NAudioMicrophone.UseAsDefaultAudioDevice() from SpeechRecognition.NAudio.");
+
+        ReplaceInput(new SourceAudioInput(factory(), ownsSource: true));
+    }
+
+    /// <summary>Recognizes live audio. The caller keeps ownership of the source. Not part of System.Speech.</summary>
+    public void SetInputToAudioSource(SpeechAudioSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ThrowIfBusy();
+
+        ReplaceInput(new SourceAudioInput(source, ownsSource: false));
     }
 
     public RecognitionResult? Recognize()
@@ -737,7 +761,12 @@ public class SpeechRecognitionEngine : IDisposable
             entries.AddRange(words.Select(word => word.ToLowerInvariant()).Where(word => model.FindWord(word) >= 0).Distinct());
         }
 
-        return JsonSerializer.Serialize(entries);
+        return ToVoskJson(entries);
+    }
+
+    internal static string ToVoskJson(IEnumerable<string> entries)
+    {
+        return JsonSerializer.Serialize(entries, VoskJsonOptions);
     }
 
     private Grammar[] EnabledGrammars()

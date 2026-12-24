@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Speech.AudioFormat;
-using NAudio.Wave;
 
 namespace System.Speech.Internal;
 
@@ -96,62 +95,58 @@ internal sealed class StreamAudioInput : AudioInput
     }
 }
 
-internal sealed class MicrophoneAudioInput : AudioInput
+/// <summary>Reads what a live source has been given.</summary>
+internal class SourceAudioInput : AudioInput
 {
-    private const int MicrophoneSampleRate = 16000;
+    private const int PollMilliseconds = 20;
 
-    private readonly BlockingCollection<byte[]> chunks = new();
-    private WaveInEvent? waveIn;
+    private readonly SpeechAudioSource source;
+    private readonly bool ownsSource;
+    private readonly int minimumSamples;
 
-    public MicrophoneAudioInput()
+    public SourceAudioInput(SpeechAudioSource source, bool ownsSource)
     {
-        if (WaveInEvent.DeviceCount == 0)
-        {
-            throw new InvalidOperationException("No audio input device is available.");
-        }
+        this.source = source;
+        this.ownsSource = ownsSource;
+
+        SourceFormat = new SpeechAudioFormatInfo(source.SampleRate, AudioBitsPerSample.Sixteen, AudioChannel.Mono);
+        minimumSamples = Math.Max(1, source.SampleRate * PollMilliseconds / 1000);
+        Buffer = new byte[Math.Max(1, source.SampleRate / 10) * 2];
     }
 
-    public override SpeechAudioFormatInfo SourceFormat { get; } = new(MicrophoneSampleRate, AudioBitsPerSample.Sixteen, AudioChannel.Mono);
+    public override SpeechAudioFormatInfo SourceFormat { get; }
 
-    public override int SampleRate => MicrophoneSampleRate;
+    public override int SampleRate => source.SampleRate;
 
     public override void Start()
     {
-        waveIn = new WaveInEvent
-        {
-            DeviceNumber = -1,
-            WaveFormat = new WaveFormat(MicrophoneSampleRate, 16, 1),
-            BufferMilliseconds = 100,
-        };
-        waveIn.DataAvailable += (_, args) => chunks.Add(args.Buffer.AsSpan(0, args.BytesRecorded).ToArray());
-        waveIn.StartRecording();
+        source.Start();
     }
 
     public override void Stop()
     {
-        waveIn?.StopRecording();
-        waveIn?.Dispose();
-        waveIn = null;
-        while (chunks.TryTake(out _))
-        {
-        }
+        source.Stop();
     }
 
     public override int Read()
     {
-        if (!chunks.TryTake(out byte[]? chunk, 50))
+        // Polled, so that the thread writing the audio never has to signal this one.
+        if (source.Available < minimumSamples)
         {
+            Thread.Sleep(PollMilliseconds);
+
             return NoData;
         }
 
-        Buffer = chunk;
-        return chunk.Length;
+        return source.Read(MemoryMarshal.Cast<byte, short>(Buffer.AsSpan())) * 2;
     }
 
     public override void Dispose()
     {
-        Stop();
-        chunks.Dispose();
+        if (ownsSource)
+        {
+            source.Dispose();
+        }
     }
 }
 

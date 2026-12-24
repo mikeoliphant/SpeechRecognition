@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\SpeechRecognition\SpeechRecognition.csproj" />
+    <ProjectReference Include="..\SpeechRecognition.NAudio\SpeechRecognition.NAudio.csproj" />
   </ItemGroup>
 
 </Project>

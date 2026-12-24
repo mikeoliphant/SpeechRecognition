@@ -1,4 +1,5 @@
 using System.Speech.Recognition;
+using SpeechRecognition.NAudio;
 
 namespace MicrophoneTest;
 
@@ -35,6 +36,8 @@ internal static class Program
 
             if (wavePath is null)
             {
+                NAudioMicrophone.UseAsDefaultAudioDevice();
+
                 engine.SetInputToDefaultAudioDevice();
             }
             else
